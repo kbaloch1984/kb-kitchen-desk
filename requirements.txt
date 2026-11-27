@@ -1,0 +1,4 @@
+# Exact versions used for the saved runs in reports/ (Python 3.13.14, Windows 10).
+# The agent itself uses only the Python standard library (urllib, sqlite3, json);
+# pytest runs the offline tests.
+pytest==9.2.0

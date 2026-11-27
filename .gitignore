@@ -1,0 +1,10 @@
+# runtime state and derived data (rebuilt by run.py)
+state/
+index/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# never commit secrets
+.env
+*.key

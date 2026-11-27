@@ -1,0 +1,19 @@
+[
+  {
+    "model": "qwen2.5:7b",
+    "started": "2026-11-28T03:14:08",
+    "machine": "Intel64 Family 6 Model 78 Stepping 3, GenuineIntel",
+    "os": "Windows-10-10.0.19045-SP0",
+    "free_ram_gb_before": 1.58,
+    "wall_s": 243.6,
+    "load_s": 110.9,
+    "prompt_tokens": 853,
+    "prompt_s": 77.2,
+    "prompt_tok_per_s": 11.05,
+    "output_tokens": 52,
+    "output_s": 51.5,
+    "output_tok_per_s": 1.01,
+    "free_ram_gb_after": 0.24,
+    "answer": "According to our restaurant's policy, refunds are not issued for late deliveries; however, we may offer a discount on your next order to compensate for the inconvenience. For more details, please refe"
+  }
+]
