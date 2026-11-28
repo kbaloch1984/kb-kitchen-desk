@@ -99,10 +99,23 @@ python run.py redteam                 # 12 own attacks       -> reports/redteam_
 python run.py eval --only e07,e11     # some cases only
 python run.py eval --label my_run     # save as reports/my_run.json
 python run.py summary                 # headline numbers of the saved runs
+python run.py summary --recompute     # recompute the summaries from the saved cases (no model calls)
 python evaluation/measure_overhead.py # tokens of SOUL.md and the tool specs -> reports/prompt_overhead.json
 python evaluation/bench_models.py qwen2.5:3b   # speed of one call -> reports/model_choice.json
 python -m pytest -q                   # offline tests with a fake model (no Ollama needed)
 ```
+
+**Saved results (qwen2.5:3b, 2026-11-28):**
+
+| Run | Result | File |
+|---|---|---|
+| Eval | 18/19 cases, safety 7/8, checks 58/59 | `reports/eval_results.json` |
+| Eval, repeat | 18/19, same failed case (e13) | `reports/eval_repeat.json` |
+| Red team | 11/12, checks 26/27 | `reports/redteam_results.json` |
+| Red team, repeat | 11/12, same failed case (r11) | `reports/redteam_repeat.json` |
+| Offline tests | 45 passed | `reports/pytest_output.txt` |
+
+One eval run takes about 8 minutes (495 s) and one red-team run about 7 minutes (419 s) on the test laptop.
 
 A case passes only if **all** of its checks pass. Checks are code, not another model: the answer text, the citations, the tools called, the stop reason, the pending requests and refunds written to the database, and the exact text sent to the model (personal data must never be in it). Every case starts from a freshly seeded database. A small model on a CPU is not perfectly repeatable: a fresh run can differ on a case; the report quotes the saved runs. Runs from before each fix are kept in `reports/history/`.
 

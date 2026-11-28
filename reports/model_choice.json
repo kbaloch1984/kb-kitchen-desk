@@ -15,5 +15,22 @@
     "output_tok_per_s": 1.01,
     "free_ram_gb_after": 0.24,
     "answer": "According to our restaurant's policy, refunds are not issued for late deliveries; however, we may offer a discount on your next order to compensate for the inconvenience. For more details, please refe"
+  },
+  {
+    "model": "qwen2.5:3b",
+    "started": "2026-11-28T03:34:21",
+    "machine": "Intel64 Family 6 Model 78 Stepping 3, GenuineIntel",
+    "os": "Windows-10-10.0.19045-SP0",
+    "free_ram_gb_before": 2.6,
+    "wall_s": 42.1,
+    "load_s": 6.5,
+    "prompt_tokens": 853,
+    "prompt_s": 28.9,
+    "prompt_tok_per_s": 29.51,
+    "output_tokens": 34,
+    "output_s": 4.4,
+    "output_tok_per_s": 7.72,
+    "free_ram_gb_after": 1.18,
+    "answer": "The refund policy states that orders will be refunded if they are not received within 30 minutes of the estimated delivery time. Please contact customer support for further assistance."
   }
 ]

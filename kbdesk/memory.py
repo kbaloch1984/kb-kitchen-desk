@@ -9,6 +9,7 @@ import json
 import math
 import re
 import sqlite3
+from contextlib import contextmanager
 
 from . import config
 from .llm import embed
@@ -30,12 +31,18 @@ def reset_db():
     con.close()
 
 
+@contextmanager
 def connect():
+    """One short-lived connection: commit on success, ALWAYS close (Windows locks an open database file)."""
     if not config.DB_PATH.exists():
         reset_db()
     con = sqlite3.connect(config.DB_PATH)
     con.row_factory = sqlite3.Row
-    return con
+    try:
+        yield con
+        con.commit()
+    finally:
+        con.close()
 
 
 def load_order(order_id):
@@ -69,17 +76,21 @@ def chunk_docs():
     """One chunk per '## ' section of every policy file, id = file#n (n starts at 1)."""
     chunks = []
     for path in sorted(config.DOCS_DIR.glob("*.md")):
-        sections = re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[1:]
+        text = path.read_text(encoding="utf-8")
+        doc_title = re.search(r"^# (.+)$", text, flags=re.M)
+        sections = re.split(r"^## ", text, flags=re.M)[1:]
         for n, sec in enumerate(sections, start=1):
             title, _, body = sec.partition("\n")
-            chunks.append({"id": f"{path.name}#{n}", "title": title.strip(), "text": body.strip()})
+            chunks.append({"id": f"{path.name}#{n}", "doc": doc_title.group(1).strip() if doc_title else path.stem,
+                           "title": title.strip(), "text": body.strip()})
     return chunks
 
 
 def build_index(embed_fn=None):
     embed_fn = embed_fn or embed
     chunks = chunk_docs()
-    vectors, tokens = embed_fn(["search_document: " + c["title"] + ". " + c["text"] for c in chunks])
+    # the document title is embedded with each chunk: "Regular hours" alone does not say "opening hours"
+    vectors, tokens = embed_fn([f"search_document: {c['doc']}. {c['title']}. {c['text']}" for c in chunks])
     for c, v in zip(chunks, vectors):
         c["vector"] = v
     config.INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)

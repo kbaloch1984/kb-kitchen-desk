@@ -17,8 +17,8 @@ HTTP_TIMEOUT = 600              # seconds for one model call on a slow CPU
 SOUL_PATH = ROOT / "SOUL.md"
 
 # ---- Block 2: context control (the hard stops) ---------------------------------------------------
-MAX_TURNS = 4                   # model calls per request; the last call gets no tools and must answer
-TOKEN_BUDGET = 7000             # input + output tokens per request, checked BEFORE every call
+MAX_TURNS = 6                   # model calls per request; the last call gets no tools and must answer
+TOKEN_BUDGET = 9000             # input + output tokens per request, checked BEFORE every call
 MAX_OUTPUT_TOKENS = 220         # cap on every model reply (num_predict)
 MAX_TOOL_CHARS = 900            # a longer tool result is cut before it enters the context
 MAX_INPUT_CHARS = 1200          # longer customer messages are refused by the input guardrail

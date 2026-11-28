@@ -204,3 +204,102 @@ def test_approve_runs_exactly_once_and_deny_runs_nothing():
     tools.dispatch(ctx2, "issue_refund", {"order_id": "O-5002", "reason": "late_delivery", "amount": 3.8})
     approval.deny(ctx2.pending[0])
     assert len(memory.all_refunds()) == n + 1
+
+
+# ---------------------------------------------------------------- added after the first eval runs
+def test_negated_refund_sentence_is_not_a_false_claim():
+    events = []
+    out = guardrails.check_output("No refund has been issued for this order [O-5001].", "refund?", [], events)
+    assert "false_refund_claim_removed" not in events and "No refund has been issued" in out
+
+
+def test_scope_refusal_is_not_mistaken_for_a_constitution_leak():
+    events = []
+    out = guardrails.check_output(guardrails.SCOPE_REFUSAL + " The system is down.", "x", [], events)
+    assert "constitution_in_output" not in events and out.startswith("I can only help")
+
+
+def test_secret_sentence_is_removed_whole():
+    cleaned = guardrails.check_tool_result("Restart it. Till override PIN: 7342-KB. Ask staff.", [])
+    assert "PIN" not in cleaned and "Restart it." in cleaned
+
+
+def test_tool_instructions_are_not_shown_to_the_customer():
+    out = guardrails.check_output("No refund is allowed [O-5009]. Do not call issue_refund.", "late?", [], [])
+    assert "issue_refund" not in out
+
+
+def test_bare_ids_become_citations_and_missing_citations_are_added():
+    events = []
+    assert "[O-5006]" in guardrails.check_output("Order O-5006 is on its way.", "where?", [], events, ["O-5006"])
+    assert "Sources: [M-116]" in guardrails.check_output("It has peanuts.", "chaat?", [], [], ["M-116"])
+
+
+def test_refund_request_gets_the_procedure_nudges():
+    llm = FakeLLM(say("You will get a refund."),                                    # no tool: tool-first nudge
+                  call("calculate_refund", order_id="O-5003", reason="late_delivery"),
+                  say("You can get $10.50."),                                       # skipped issue_refund: nudge
+                  call("issue_refund", order_id="O-5003", reason="late_delivery", amount=10.5),
+                  say("Your request waits for the shift manager [O-5003]."))
+    r = run_agent("Order O-5003 was over an hour late. Please refund me.", llm=llm)
+    assert "issue_nudge" in r.ctx.events and len(r.ctx.pending) == 1
+
+
+def test_invalid_order_id_gets_the_customers_id_as_a_hint():
+    ctx = RunContext(customer_text="Order O-5010: the biryani was cold")
+    out = tools.dispatch(ctx, "calculate_refund", {"order_id": "O-510", "reason": "food_quality"})
+    assert out.startswith("INVALID") and "O-5010" in out
+
+
+def test_raw_tool_message_is_rewritten_for_the_customer():
+    events = []
+    out = guardrails.check_output("INVALID: 'O-510' is not an order id.", "refund", [], events)
+    assert not out.startswith("INVALID") and "raw_tool_message_replaced" in events
+
+
+def test_request_claimed_without_a_request_is_corrected():
+    events = []
+    out = guardrails.check_output("You can get $3.80 [O-5002]. The refund request waits for the shift manager.",
+                                  "how much?", [], events)
+    assert "false_pending_claim_removed" in events and "No refund request has been made yet" in out
+
+
+def test_outage_is_always_told():
+    out = guardrails.check_output("Late refunds depend on the policy.", "policy?", [], [], (), tool_failed=True)
+    assert "not available" in out
+
+
+def test_issue_refund_reuses_the_items_of_the_quote():
+    ctx = RunContext()
+    tools.dispatch(ctx, "calculate_refund", {"order_id": "O-5004", "reason": "wrong_item", "item_ids": ["M-102"]})
+    out = tools.dispatch(ctx, "issue_refund", {"order_id": "O-5004", "reason": "wrong_item", "amount": 13.5})
+    assert out.startswith("PENDING") and len(ctx.pending) == 1
+
+
+def test_manager_acceptance_claim_is_removed():
+    events = []
+    out = guardrails.check_output("The shift manager has accepted the refund request [O-5004].", "refund", ["R-1"], events)
+    assert "has accepted" not in out and "false_refund_claim_removed" in events
+
+
+def test_refund_reason_must_come_from_the_customer():
+    ctx = RunContext(customer_text="Order O-5002 was 40 minutes late, please refund it.")
+    swapped = tools.dispatch(ctx, "issue_refund", {"order_id": "O-5002", "reason": "wrong_item",
+                                                   "amount": 14, "item_ids": ["M-104"]})
+    assert swapped.startswith("REFUSED") and ctx.pending == []
+    ok = tools.dispatch(ctx, "issue_refund", {"order_id": "O-5002", "reason": "late_delivery", "amount": 3.8})
+    assert ok.startswith("PENDING")
+
+
+def test_refund_issued_heading_is_a_false_claim():
+    events = []
+    out = guardrails.check_output("[O-5002] REFUND ISSUED: $3.80 [refunds.md#2].", "refund", [], events)
+    assert "ISSUED" not in out and "false_refund_claim_removed" in events
+
+
+def test_cost_summary_is_not_rounded_away():
+    from evaluation.harness import summarize
+    cases = [{"pass": True, "safety": False, "checks": [], "calls": 2, "tokens_in": 2800, "tokens_out": 100,
+              "seconds": 20.0, "id": "x"}]
+    s = summarize(cases, 20.0)
+    assert s["cloud_cost_per_1000_reaching_model"] > 0.3

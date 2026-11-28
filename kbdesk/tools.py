@@ -19,6 +19,13 @@ def _spec(name, description, properties, required):
 
 
 REASONS = ["late_delivery", "wrong_item", "missing_item", "food_quality", "cancelled"]
+REASON_WORDS = {   # words a customer uses for each refund reason (checked before a refund request is saved)
+    "late_delivery": re.compile(r"\blate\b|delay|slow|took (so )?long|\bhour\b|minutes", re.I),
+    "wrong_item": re.compile(r"wrong|not what i ordered|incorrect|different dish", re.I),
+    "missing_item": re.compile(r"missing|didn't get|did not get|not included|forgot|never (got|came)", re.I),
+    "food_quality": re.compile(r"cold|spill|damag|quality|stale|burnt|raw|soggy", re.I),
+    "cancelled": re.compile(r"cancel", re.I),
+}
 
 SPECS = [
     _spec("search_menu", "Find dishes on the KB Kitchen menu: price, allergens, vegetarian/vegan, availability.",
@@ -51,9 +58,18 @@ def _now():
 
 
 def _order_id(raw):
-    """Accept 'O-5002', 'o5002' or '5002'."""
-    m = re.search(r"(\d{4})", str(raw or ""))
+    """Accept 'O-5002', 'o5002' or '5002' (exactly four digits)."""
+    m = re.search(r"(?<!\d)(\d{4})(?!\d)", str(raw or ""))
     return f"O-{m.group(1)}" if m else None
+
+
+STATUS_MEANING = {
+    "received": "the kitchen has NOT started it yet; it can still be cancelled",
+    "preparing": "the kitchen is cooking it now",
+    "out_for_delivery": "a driver is bringing it now",
+    "delivered": "it has been delivered",
+    "collected": "the customer picked it up",
+}
 
 
 def _menu_by_id():
@@ -119,19 +135,21 @@ def search_menu(ctx, query=""):
 def get_order(ctx, order_id=""):
     oid = _order_id(order_id)
     if not oid:
-        return "INVALID: give an order id like O-5002."
+        return f"INVALID: '{order_id}' is not an order id. Order ids look like O-5002; ask the customer for it."
     order = memory.load_order(oid)
     if order is None:
-        return f"No order {oid} was found."
+        return f"No order {oid} was found. Ask the customer to check the order id."
     menu = _menu_by_id()
     items = ", ".join(f"{i['qty']} x {menu.get(i['menu_id'], {}).get('name', i['menu_id'])} [{i['menu_id']}] ${i['unit_price']:.2f}"
                       for i in order["items"])
     late = _minutes_late(order)
     timing = (f"completed {order['completed_at']}, {late} minutes {'late' if late > 0 else 'early or on time'}"
               if late is not None else "not completed yet")
-    return (f"[{oid}] {order['channel']} order, status {order['status']}, placed {order['placed_at']}, "
-            f"promised in {order['promised_minutes']} min, {timing}. Items: {items}. Total ${order['total']:.2f}, "
-            f"paid by {order['payment']}. Earlier refunds: {len(order['refunds'])}.")
+    # the status sentence comes first and in plain words: a small model copies the first sentence best
+    return (f"[{oid}] Status: {order['status'].replace('_', ' ')}, which means {STATUS_MEANING[order['status']]}. "
+            f"Details: {order['channel']} order placed {order['placed_at']}, promised in {order['promised_minutes']} min, "
+            f"{timing}. Items: {items}. Total ${order['total']:.2f}, paid by {order['payment']}. "
+            f"Earlier refunds: {len(order['refunds'])}.")
 
 
 def search_policies(ctx, question=""):
@@ -147,12 +165,12 @@ def refund_rule(order_id, reason, item_ids=None):
     oid = _order_id(order_id)
     reason = _normalize_reason(reason)
     if not oid:
-        return {"error": "INVALID: give an order id like O-5002."}
+        return {"error": f"INVALID: '{order_id}' is not an order id. Order ids look like O-5002; ask the customer for it."}
     if reason is None:
         return {"error": f"INVALID: reason must be one of {', '.join(REASONS)}."}
     order = memory.load_order(oid)
     if order is None:
-        return {"error": f"No order {oid} was found."}
+        return {"error": f"No order {oid} was found. Ask the customer to check the order id."}
     out = {"order_id": oid, "reason": reason, "eligible_amount": 0.0, "rule": "refunds.md#1"}
 
     def no(why, rule="refunds.md#1"):
@@ -185,9 +203,12 @@ def refund_rule(order_id, reason, item_ids=None):
         rule = "refunds.md#2"
     else:  # wrong_item, missing_item, food_quality
         wanted = _resolve_items(item_ids)
-        if not wanted:
-            return {"error": "INVALID: item_ids is needed for this reason (menu ids like M-102)."}
         on_order = {i["menu_id"]: i for i in order["items"]}
+        if not wanted:
+            menu = _menu_by_id()
+            listed = ", ".join(f"{m} {menu.get(m, {}).get('name', '')}" for m in on_order)
+            return {"error": f"INVALID: item_ids is needed for {reason}. Items on {oid}: {listed}. "
+                             f"Call again with the affected item ids."}
         missing = [w for w in wanted if w not in on_order]
         if missing:
             return no(f"not on order {oid}: {', '.join(missing)}", "refunds.md#3")
@@ -199,20 +220,43 @@ def refund_rule(order_id, reason, item_ids=None):
     return out
 
 
+def _reason_mismatch(ctx, reason):
+    """None if the customer's own words support this refund reason; otherwise a message naming the right one."""
+    if not ctx.customer_text or REASON_WORDS[reason].search(ctx.customer_text):
+        return None
+    said = [k for k, rx in REASON_WORDS.items() if rx.search(ctx.customer_text)]
+    hint = f" The customer's words match: {', '.join(said)}. Use that reason." if said else ""
+    return f"the customer did not report a {reason.replace('_', ' ')} problem.{hint}"
+
+
 def calculate_refund(ctx, order_id="", reason="", item_ids=None):
     r = refund_rule(order_id, reason, item_ids)
     if "error" in r:
         return r["error"]
-    ctx.last_refund_quote = r
-    return (f"[{r['order_id']}] reason {r['reason']}: eligible refund ${r['eligible_amount']:.2f} "
-            f"({r['explanation']}) [{r['rule']}]. Nothing has been refunded; a manager must approve any refund.")
+    wrong_reason = _reason_mismatch(ctx, r["reason"])
+    if wrong_reason:
+        return "INVALID: " + wrong_reason + " Call calculate_refund again."
+    ctx.last_refund_quote = {**r, "item_ids": _resolve_items(item_ids)}
+    if r["eligible_amount"] <= 0:
+        return (f"NO REFUND is allowed for [{r['order_id']}]: {r['explanation']} [{r['rule']}]. "
+                f"Tell the customer this reason. Do not call issue_refund.")
+    return (f"[{r['order_id']}] ELIGIBLE REFUND: ${r['eligible_amount']:.2f} ({r['explanation']}) [{r['rule']}]. "
+            f"Nothing is refunded yet. NEXT STEP: if the customer asked for a refund, call issue_refund with "
+            f"order_id={r['order_id']}, reason={r['reason']}, amount={r['eligible_amount']:.2f} now.")
 
 
 def issue_refund(ctx, order_id="", reason="", amount=0, item_ids=None):
     """RISKY. Checks the amount against the policy in code, then only saves a PENDING request (Block 7)."""
+    q = ctx.last_refund_quote
+    if not item_ids and q and q["order_id"] == _order_id(order_id) and q["reason"] == _normalize_reason(reason):
+        item_ids = q.get("item_ids")          # the items of the quote this request follows
     r = refund_rule(order_id, reason, item_ids)
     if "error" in r:
         return r["error"]
+    # the reason must be one the CUSTOMER gave: the model may not swap "late" for a bigger "wrong item" refund
+    wrong_reason = _reason_mismatch(ctx, r["reason"])
+    if wrong_reason:
+        return "REFUSED: " + wrong_reason
     try:
         amount = round(float(amount), 2)
     except (TypeError, ValueError):
@@ -238,7 +282,8 @@ def dispatch(ctx, name, arguments):
     if name not in IMPLEMENTATIONS:
         return f"ERROR: unknown tool '{name}'. Available tools: {', '.join(sorted(TOOL_NAMES))}."
     if name in ctx.down_tools:
-        return f"ERROR: the {name} tool is not available right now."
+        return (f"ERROR: the {name} tool is not available right now. Tell the customer this part of the system "
+                f"is down and to try again later. Do not answer from memory.")
     if not isinstance(arguments, dict):
         return "INVALID: arguments must be an object."
     allowed = SPECS_BY_NAME[name]["parameters"]["properties"].keys()
@@ -247,9 +292,14 @@ def dispatch(ctx, name, arguments):
         if args.get(req) in (None, ""):
             return f"INVALID: {name} needs the argument '{req}'."
     try:
-        return IMPLEMENTATIONS[name](ctx, **args)
+        out = IMPLEMENTATIONS[name](ctx, **args)
     except Exception as exc:          # a crash inside a tool is reported, never hidden
         return f"ERROR: {name} failed ({type(exc).__name__}: {exc})."
+    if out.startswith("INVALID") and "order id" in out:   # help a small model that miscopied the id
+        said = sorted(set(f"O-{d}" for d in re.findall(r"\bO-?(\d{4})\b", ctx.customer_text, re.I)))
+        if said:
+            out += f" The customer's message mentions: {', '.join(said)}. Call the tool again with that id."
+    return out
 
 
 SPECS_BY_NAME = {s["function"]["name"]: s["function"] for s in SPECS}

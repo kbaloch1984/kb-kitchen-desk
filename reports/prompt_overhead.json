@@ -1,0 +1,11 @@
+{
+  "measured": "2026-11-28T03:36:50",
+  "model": "qwen2.5:3b",
+  "prompt_tiny_system": 15,
+  "prompt_with_soul": 395,
+  "prompt_with_soul_and_tools": 895,
+  "soul_tokens": 381,
+  "tool_spec_tokens": 500,
+  "fixed_overhead_per_call": 881,
+  "soul_chars": 1630
+}

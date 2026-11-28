@@ -135,11 +135,23 @@ def summarize(results, seconds_total):
         "seconds_total": round(seconds_total, 1),
         "cloud_model": config.PRICE_MODEL, "price_in_per_m": config.PRICE_IN_PER_M,
         "price_out_per_m": config.PRICE_OUT_PER_M, "price_date": config.PRICE_DATE,
-        "cloud_cost_per_1000_reaching_model": round(1000 * mean([cost(r["tokens_in"], r["tokens_out"]) for r in reached]), 2),
-        "cloud_cost_per_1000_all": round(1000 * mean([cost(r["tokens_in"], r["tokens_out"]) for r in results]), 2),
+        # mean of the RAW per-request costs (rounding each one first gave $0.00: fixed 2026-11-28)
+        "cloud_cost_per_1000_reaching_model": round(1000 * sum(cost(r["tokens_in"], r["tokens_out"]) for r in reached) / max(len(reached), 1), 3),
+        "cloud_cost_per_1000_all": round(1000 * sum(cost(r["tokens_in"], r["tokens_out"]) for r in results) / max(n, 1), 3),
         "worst_case_tokens": config.TOKEN_BUDGET, "worst_case_in": worst_in, "worst_case_out": worst_out,
         "worst_case_cost_per_1000": round(1000 * cost(worst_in, worst_out), 2),
     }
+
+
+def resummarize(path):
+    """Recompute the summary of a saved run from its saved cases (the model is not called again)."""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    old = data["summary"]
+    data["summary"] = summarize(data["cases"], old["seconds_total"])
+    data["meta"]["summary_recomputed"] = datetime.now().isoformat(timespec="seconds")
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return data["summary"]
 
 
 def ollama_version():

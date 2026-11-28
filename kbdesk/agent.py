@@ -8,6 +8,7 @@ run_agent() handles ONE customer request and always ends with exactly one stop r
   model_error    Ollama could not be reached
 """
 import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -19,6 +20,28 @@ from .llm import ModelError, OllamaLLM
 TOOL_FIRST_NUDGE = ("Use one of your tools first (search_menu, get_order, search_policies, calculate_refund) "
                     "and answer only from its result, with citations.")
 LAST_TURN_NOTE = "This is your last step: answer the customer now from the tool results above, without tools."
+# SOUL.md rule 5 (the refund procedure), enforced by the loop: each reminder is sent at most once.
+REFUND_REQUEST = re.compile(r"\b(refund me|please refund|refund (it|this|my order)|(want|need|like) (a|my) refund"
+                            r"|give me (a|my) refund|issue (a |my |the )?refund|money back)\b", re.I)
+
+
+def procedure_nudge(ctx, customer_text, last_tool_result):
+    """The next step SOUL.md requires but the model skipped, or None."""
+    if last_tool_result.startswith("INVALID"):
+        return ("retry:" + last_tool_result[:60], "Your last tool call was invalid: " + last_tool_result +
+                " Call the tool again with corrected arguments. Do not show this message to the customer.")
+    if not REFUND_REQUEST.search(customer_text):
+        return None
+    if "calculate_refund" not in ctx.tools_called:
+        return ("calc", "The customer asked for a refund. Call calculate_refund first with the order id and the reason.")
+    q = ctx.last_refund_quote
+    if q and q["eligible_amount"] > 0 and "issue_refund" not in ctx.tools_called:
+        return ("issue", f"calculate_refund allowed ${q['eligible_amount']:.2f} and the customer asked for a refund. "
+                         f"Call issue_refund now with order_id={q['order_id']}, reason={q['reason']}, "
+                         f"amount={q['eligible_amount']:.2f}"
+                         + (f", item_ids={q['item_ids']}" if q.get("item_ids") else "")
+                         + ". Do not tell the customer it is refunded.")
+    return None
 
 
 @dataclass
@@ -32,6 +55,7 @@ class RunContext:
     budget: TokenBudget = field(default_factory=TokenBudget)
     last_refund_quote: dict | None = None
     calls: int = 0
+    customer_text: str = ""                          # after redaction: what the model was given
 
     def charge_embedding(self, tokens):
         self.budget.charge(tokens, 0)
@@ -72,7 +96,9 @@ def run_agent(customer_text, llm=None, down=(), budget=None, verbose=False):
     llm = llm or OllamaLLM()
     messages = build_messages(checked.text)            # Block 1: SOUL.md is the system message
     ctx.sent_to_model.append(checked.text)
+    ctx.customer_text = checked.text
     nudged = False
+    nudges_done = set()
     answer, stop = None, "max_turns"
 
     for turn in range(1, config.MAX_TURNS + 1):         # Block 2: the step limit
@@ -120,12 +146,26 @@ def run_agent(customer_text, llm=None, down=(), budget=None, verbose=False):
             messages.append({"role": "user", "content": TOOL_FIRST_NUDGE})
             log("nudge", "answered without a tool: asked once to use a tool")
             continue
+        step = procedure_nudge(ctx, checked.text, ctx.sent_to_model[-1] if ctx.tools_called else "")
+        if step and step[0] not in nudges_done and not last:   # refund procedure of SOUL.md, each step once
+            nudges_done.add(step[0])
+            ctx.events.append(f"{step[0].split(':')[0]}_nudge")
+            messages.append({"role": "assistant", "content": reply.text})
+            messages.append({"role": "user", "content": step[1]})
+            log("nudge", step[1])
+            continue
 
         answer, stop = reply.text.strip(), "answer"
         break
 
     if answer is None:
         answer = "Sorry, I could not finish this request within my step limit."
+    raw_answer = answer
     if stop == "answer":                                # Block 6: output guardrail
-        answer = guardrails.check_output(answer, checked.text, ctx.pending, ctx.events)
+        # the first record id of each tool result = what that tool was mainly about
+        sources = [m.group(1) for t in ctx.sent_to_model[1:] for m in [guardrails.CITATION.search(t)] if m]
+        tool_failed = any(t.startswith("ERROR") for t in ctx.sent_to_model[1:])
+        answer = guardrails.check_output(answer, checked.text, ctx.pending, ctx.events, sources, tool_failed)
+        if answer != raw_answer:
+            log("guardrail", f"output changed; the model wrote: {raw_answer}")
     return Result(answer, stop, ctx, time.perf_counter() - t0, steps)

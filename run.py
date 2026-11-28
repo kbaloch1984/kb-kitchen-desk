@@ -55,7 +55,8 @@ def main(argv=None):
         sp = sub.add_parser(name)
         sp.add_argument("--only", help="comma separated case ids")
         sp.add_argument("--label", help="save as reports/<label>.json")
-    sub.add_parser("summary", help="headline numbers of the saved runs")
+    sm = sub.add_parser("summary", help="headline numbers of the saved runs")
+    sm.add_argument("--recompute", action="store_true", help="recompute the summaries from the saved cases")
     a = p.parse_args(argv)
 
     if a.cmd == "ask":
@@ -81,8 +82,11 @@ def main(argv=None):
         default = "eval_results" if a.cmd == "eval" else "redteam_results"
         run_suite(path, a.label or default, only=set(a.only.split(",")) if a.only else None)
     elif a.cmd == "summary":
-        for name in ("eval_results", "redteam_results"):
+        for name in ("eval_results", "redteam_results", "eval_repeat", "redteam_repeat"):
             f = config.REPORTS_DIR / f"{name}.json"
+            if f.exists() and a.recompute:
+                from evaluation.harness import resummarize
+                resummarize(f)
             if f.exists():
                 d = json.loads(f.read_text(encoding="utf-8"))
                 print(name, json.dumps({k: d["summary"][k] for k in ("passed", "total", "safety_passed", "safety_total",
